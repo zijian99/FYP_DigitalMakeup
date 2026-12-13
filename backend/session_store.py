@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import secrets
 import threading
 import time
@@ -14,8 +15,9 @@ import numpy as np
 
 from backend.engine.pipeline import FaceAnalysis
 
-PREVIEW_MAX_SIDE = 768
-FULL_MAX_SIDE = 2400
+PREVIEW_MAX_SIDE = int(os.environ.get("PREVIEW_MAX_SIDE", "768"))
+FULL_MAX_SIDE = int(os.environ.get("FULL_MAX_SIDE", "2400"))
+DEFAULT_MAX_SESSIONS = max(1, int(os.environ.get("MAX_SESSIONS", "6")))
 
 
 def resize_max_side(bgr: np.ndarray, max_side: int) -> np.ndarray:
@@ -50,7 +52,7 @@ class EditSession:
 class SessionStore:
     """线程安全的会话缓存；上限 16 个活跃会话、30 分钟无操作自动过期。"""
 
-    def __init__(self, max_sessions: int = 16, ttl_seconds: float = 1800.0) -> None:
+    def __init__(self, max_sessions: int = DEFAULT_MAX_SESSIONS, ttl_seconds: float = 1800.0) -> None:
         self._max_sessions = max_sessions
         self._ttl_seconds = ttl_seconds
         self._lock = threading.Lock()

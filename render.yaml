@@ -1,0 +1,18 @@
+services:
+  - type: web
+    name: lumina-studio-api
+    runtime: docker
+    plan: free
+    dockerfilePath: ./Dockerfile
+    healthCheckPath: /api/health
+    envVars:
+      - key: MAX_SESSIONS
+        value: "3"
+      - key: FULL_MAX_SIDE
+        value: "1600"
+      - key: BISENET_MODEL_URL
+        sync: false
+      - key: ALLOWED_ORIGINS
+        sync: false
+      - key: ALLOWED_ORIGIN_REGEX
+        sync: false
