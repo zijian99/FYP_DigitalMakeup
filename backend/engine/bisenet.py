@@ -225,6 +225,10 @@ class FaceParser:
                 providers = ["CUDAExecutionProvider", "CPUExecutionProvider"]
             sess_opts = ort.SessionOptions()
             sess_opts.graph_optimization_level = ort.GraphOptimizationLevel.ORT_ENABLE_ALL
+            # 关闭常驻内存池预留并限制线程数，显著降低 512MB 免费容器峰值内存
+            sess_opts.enable_cpu_mem_arena = False
+            sess_opts.enable_mem_pattern = False
+            sess_opts.intra_op_num_threads = int(os.environ.get("ORT_THREADS", "2"))
             self._ort_session = ort.InferenceSession(str(onnx_path), sess_options=sess_opts, providers=providers)
             self._ort_input_name = self._ort_session.get_inputs()[0].name
             active_provider = self._ort_session.get_providers()[0]

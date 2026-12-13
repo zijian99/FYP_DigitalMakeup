@@ -318,9 +318,12 @@ def export_full_res(session_id: str, params: RenderParams) -> Response:
     if session is None:
         raise HTTPException(status_code=404, detail="Session not found or expired")
 
-    # 全分辨率导出按需临时解析，导出后即释放高分辨率蒙版，适配 512MB 免费容器内存上限
+    # 低内存容器启用 FAST_EXPORT 时直接复用已精修的 768px 软蒙版上采样，避免重复推理冲破 512MB
+    fast_export = os.environ.get("LOW_MEMORY_EXPORT", "0") == "1"
     if session.full_bgr.shape[:2] == session.preview_bgr.shape[:2]:
         full_analysis = session.preview_analysis
+    elif fast_export:
+        full_analysis = session.preview_analysis.scaled_to(session.full_bgr.shape[:2])
     else:
         full_analysis = eng.analyze(session.full_bgr)
 
@@ -330,6 +333,8 @@ def export_full_res(session_id: str, params: RenderParams) -> Response:
         ref_full_analysis = None
     elif ref.full_bgr.shape[:2] == ref.preview_bgr.shape[:2]:
         ref_full_analysis = ref.preview_analysis
+    elif fast_export:
+        ref_full_analysis = ref.preview_analysis.scaled_to(ref.full_bgr.shape[:2])
     else:
         ref_full_analysis = eng.analyze(ref.full_bgr)
 
