@@ -7,9 +7,11 @@ services:
     healthCheckPath: /api/health
     envVars:
       - key: MAX_SESSIONS
-        value: "3"
+        value: "2"
       - key: FULL_MAX_SIDE
-        value: "1600"
+        value: "1280"
+      - key: LOW_MEMORY_EXPORT
+        value: "1"
       - key: ALLOWED_ORIGINS
         sync: false
       - key: ALLOWED_ORIGIN_REGEX

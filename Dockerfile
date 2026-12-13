@@ -21,7 +21,8 @@ RUN useradd -m -u 1000 user
 WORKDIR /app
 
 COPY backend/requirements.deploy.txt /app/backend/requirements.deploy.txt
-RUN pip install --no-cache-dir -r /app/backend/requirements.deploy.txt
+RUN pip install --no-cache-dir -r /app/backend/requirements.deploy.txt && \
+    pip uninstall -y jax jaxlib || true
 
 COPY backend /app/backend
 COPY image_folder/anime_pic/3d_anime /app/image_folder/anime_pic/3d_anime
@@ -40,6 +41,10 @@ ENV HOME=/home/user \
     PATH=/home/user/.local/bin:$PATH \
     PYTHONPATH=/app \
     MPLCONFIGDIR=/tmp/matplotlib \
+    MALLOC_ARENA_MAX=2 \
+    MAX_SESSIONS=2 \
+    FULL_MAX_SIDE=1280 \
+    LOW_MEMORY_EXPORT=1 \
     PORT=10000
 
 # 构建期实测引擎完整加载，提前拦截缺失共享库或模型损坏问题

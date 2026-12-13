@@ -78,6 +78,22 @@ class FaceAnalysis:
     def get_masks_dict(self, keys: List[str]) -> Dict[str, np.ndarray]:
         return {k: self.get_mask(k) for k in keys if k in self.masks_u8}
 
+    def scaled_to(self, target_shape: Tuple[int, int]) -> "FaceAnalysis":
+        """将已精修的 uint8 软蒙版平滑缩放到导出分辨率，免去低内存容器重复推理峰值。"""
+        if self.image_shape == target_shape:
+            return self
+        th, tw = target_shape
+        scaled = {
+            k: cv2.resize(v, (tw, th), interpolation=cv2.INTER_LINEAR)
+            for k, v in self.masks_u8.items()
+        }
+        return FaceAnalysis(
+            image_shape=target_shape,
+            landmarks=self.landmarks,
+            masks_u8=scaled,
+            detected_parts=list(self.detected_parts),
+        )
+
 
 # 内置一键妆容/人像风格预设
 LOOK_PRESETS: Dict[str, Dict[str, Any]] = {
@@ -153,7 +169,10 @@ class PortraitEngine:
         bbox = lm.bbox if lm is not None else None
         probs, _ = self.parser.parse(bgr, face_bbox=bbox)
 
-        # 用导向滤波在原生分辨率重建边缘贴合的软蒙版
+        # 立即释放 19 类全图 softmax 概率，并逐个压成 uint8 蒙版以降低高分导出峰值内存
+        def _to_u8(arr: np.ndarray) -> np.ndarray:
+            return np.clip(np.round(arr * 255.0), 0, 255).astype(np.uint8)
+
         lip_mask = extract_soft_mask(
             probs, [CLASS_UPPER_LIP, CLASS_LOWER_LIP], (h, w), guide_bgr=bgr, guided_radius=4, guided_eps=2e-3, feather_sigma=0.8
         )
@@ -161,7 +180,9 @@ class PortraitEngine:
             probs, [CLASS_HAIR], (h, w), guide_bgr=bgr, guided_radius=5, guided_eps=1.5e-4
         )
         # 裁掉极低尾概率，避免染发在浅色纯白背景外围出现淡色光晕
-        hair_mask = np.clip((hair_mask - 0.08) / 0.92, 0.0, 1.0)
+        hair_u8 = _to_u8(np.clip((hair_mask - 0.08) / 0.92, 0.0, 1.0))
+        del hair_mask
+
         skin_mask = extract_soft_mask(
             probs, [CLASS_SKIN, CLASS_NOSE], (h, w), guide_bgr=bgr, guided_radius=6, guided_eps=2e-3, feather_sigma=1.2
         )
@@ -173,53 +194,51 @@ class PortraitEngine:
 
         # 前景主体蒙版（所有非背景类别之和），用于背景虚化与替换
         fg_classes = [c for c in range(NUM_CLASSES) if c != CLASS_BG]
-        subject_mask = extract_soft_mask(
-            probs, fg_classes, (h, w), guide_bgr=bgr, guided_radius=12, guided_eps=6e-4
+        subject_u8 = _to_u8(
+            extract_soft_mask(probs, fg_classes, (h, w), guide_bgr=bgr, guided_radius=12, guided_eps=6e-4)
         )
+        del probs
 
         # 结合 478 关键点构建 BiSeNet 无法直接分割的化妆部位蒙版
         if lm is not None:
             eye_open_mask = build_eye_open_mask((h, w), lm)
             iris_ring, _ = build_iris_mask((h, w), lm)
-            eyeshadow_mask = build_eyeshadow_mask((h, w), lm)
-            eyeliner_mask = build_eyeliner_mask((h, w), lm)
-            blush_mask = build_blush_mask((h, w), lm)
-            undereye_mask = build_undereye_mask((h, w), lm)
+            eyeshadow_u8 = _to_u8(build_eyeshadow_mask((h, w), lm))
+            eyeliner_u8 = _to_u8(build_eyeliner_mask((h, w), lm))
+            blush_u8 = _to_u8(build_blush_mask((h, w), lm))
+            undereye_u8 = _to_u8(build_undereye_mask((h, w), lm))
             inner_mouth_lm = build_inner_mouth_mask((h, w), lm)
             # 牙齿蒙版取 BiSeNet 口腔与关键点内唇的并集再扣除嘴唇边缘
-            teeth_mask = np.clip(np.maximum(mouth_inner_seg, inner_mouth_lm * 0.85) * (1.0 - lip_mask), 0.0, 1.0)
+            teeth_u8 = _to_u8(np.clip(np.maximum(mouth_inner_seg, inner_mouth_lm * 0.85) * (1.0 - lip_mask), 0.0, 1.0))
+            iris_u8 = _to_u8(iris_ring)
+            del iris_ring, inner_mouth_lm
         else:
-            empty = np.zeros((h, w), dtype=np.float32)
+            empty_u8 = np.zeros((h, w), dtype=np.uint8)
             eye_open_mask = bisenet_eye
-            iris_ring = empty
-            eyeshadow_mask = empty
-            eyeliner_mask = empty
-            blush_mask = empty
-            undereye_mask = empty
-            teeth_mask = mouth_inner_seg
+            iris_u8 = empty_u8
+            eyeshadow_u8 = empty_u8
+            eyeliner_u8 = empty_u8
+            blush_u8 = empty_u8
+            undereye_u8 = empty_u8
+            teeth_u8 = _to_u8(mouth_inner_seg)
 
         # 磨皮蒙版排除眼睛/眉毛/嘴唇，保持五官锐利
-        clean_skin = np.clip(skin_mask * (1.0 - np.maximum.reduce([lip_mask, brow_mask, eye_open_mask])), 0.0, 1.0)
-
-        masks: Dict[str, np.ndarray] = {
-            "lips": lip_mask,
-            "hair": hair_mask,
-            "skin": clean_skin,
-            "skin_raw": skin_mask,
-            "brows": brow_mask,
-            "eyes": eye_open_mask,
-            "iris": iris_ring,
-            "eyeshadow": eyeshadow_mask,
-            "eyeliner": eyeliner_mask,
-            "blush": blush_mask,
-            "undereye": undereye_mask,
-            "teeth": teeth_mask,
-            "subject": subject_mask,
-        }
+        clean_skin_u8 = _to_u8(np.clip(skin_mask * (1.0 - np.maximum.reduce([lip_mask, brow_mask, eye_open_mask])), 0.0, 1.0))
 
         masks_u8: Dict[str, np.ndarray] = {
-            name: np.clip(np.round(arr * 255.0), 0, 255).astype(np.uint8)
-            for name, arr in masks.items()
+            "lips": _to_u8(lip_mask),
+            "hair": hair_u8,
+            "skin": clean_skin_u8,
+            "skin_raw": _to_u8(skin_mask),
+            "brows": _to_u8(brow_mask),
+            "eyes": _to_u8(eye_open_mask),
+            "iris": iris_u8,
+            "eyeshadow": eyeshadow_u8,
+            "eyeliner": eyeliner_u8,
+            "blush": blush_u8,
+            "undereye": undereye_u8,
+            "teeth": teeth_u8,
+            "subject": subject_u8,
         }
         detected = [name for name in ("skin", "lips", "hair", "brows", "eyes", "iris", "teeth") if int(masks_u8[name].max()) > 64]
         return FaceAnalysis(image_shape=(h, w), landmarks=lm, masks_u8=masks_u8, detected_parts=detected)
