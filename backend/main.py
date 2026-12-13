@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import io
+import os
 import time
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -24,7 +25,7 @@ MODEL_DIR = REPO_ROOT / "model_pth"
 SAMPLE_DIR = REPO_ROOT / "image_folder" / "anime_pic" / "3d_anime"
 
 MAX_UPLOAD_BYTES = 15 * 1024 * 1024  # 15 MB
-ALLOWED_ORIGINS = [
+DEFAULT_ORIGINS = [
     "http://localhost:5173",
     "http://127.0.0.1:5173",
     "http://localhost:5174",
@@ -32,6 +33,16 @@ ALLOWED_ORIGINS = [
     "http://localhost:4173",
     "http://127.0.0.1:4173",
 ]
+
+
+def _load_allowed_origins() -> List[str]:
+    raw = os.environ.get("ALLOWED_ORIGINS", "").strip()
+    extra = [o.strip().rstrip("/") for o in raw.split(",") if o.strip() and o.strip() != "*"]
+    return list(dict.fromkeys([*DEFAULT_ORIGINS, *extra]))
+
+
+ALLOWED_ORIGINS = _load_allowed_origins()
+ALLOWED_ORIGIN_REGEX = os.environ.get("ALLOWED_ORIGIN_REGEX", "").strip() or None
 
 # 仅允许白名单内的 3D 动漫示例图供前端一键试玩（均已验证支持 BiSeNet + 478 关键点）
 CURATED_SAMPLES = [
@@ -57,6 +68,7 @@ app = FastAPI(title="Lumina Portrait & Makeup Studio API", version="1.0.0", life
 app.add_middleware(
     CORSMiddleware,
     allow_origins=ALLOWED_ORIGINS,
+    allow_origin_regex=ALLOWED_ORIGIN_REGEX,
     allow_credentials=False,
     allow_methods=["GET", "POST", "DELETE", "OPTIONS"],
     allow_headers=["Content-Type"],
@@ -123,7 +135,7 @@ def _build_mask_overlay(bgr: np.ndarray, masks: Dict[str, np.ndarray]) -> np.nda
 @app.get("/api/health")
 def health() -> Dict[str, Any]:
     eng = _require_engine()
-    return {"status": "ok", "device": str(eng.parser.device)}
+    return {"status": "ok", "device": str(eng.parser.device), "runtime": eng.parser.runtime}
 
 
 @app.get("/api/presets")

@@ -136,7 +136,7 @@ class PortraitEngine:
 
     def __init__(self, model_dir: Path) -> None:
         self.model_dir = Path(model_dir)
-        self.parser = FaceParser(self.model_dir / "79999_iter.pth")
+        self.parser = FaceParser(self.model_dir)
         self.landmarker = LandmarkDetector(self.model_dir / "face_landmarker.task")
 
     def analyze(self, bgr: np.ndarray) -> FaceAnalysis:

@@ -1,5 +1,14 @@
 import type { PresetsResponse, RenderParams, SessionInfo } from './types'
 
+const RAW_API_BASE = import.meta.env.VITE_API_BASE_URL?.trim() ?? ''
+const API_BASE = RAW_API_BASE.replace(/\/+$/, '')
+
+/** 拼接后端接口地址；本地开发留空走 Vite 代理，线上部署指向 HF Spaces 域名。 */
+export function apiUrl(path: string): string {
+  const normalized = path.startsWith('/') ? path : `/${path}`
+  return API_BASE ? `${API_BASE}${normalized}` : normalized
+}
+
 async function parseErrorMessage(res: Response): Promise<string> {
   try {
     const data: unknown = await res.json()
@@ -24,7 +33,7 @@ async function parseErrorMessage(res: Response): Promise<string> {
 }
 
 export async function fetchPresets(): Promise<PresetsResponse> {
-  const res = await fetch('/api/presets')
+  const res = await fetch(apiUrl('/api/presets'))
   if (!res.ok) throw new Error(await parseErrorMessage(res))
   return (await res.json()) as PresetsResponse
 }
@@ -32,13 +41,13 @@ export async function fetchPresets(): Promise<PresetsResponse> {
 export async function uploadPortrait(file: File, signal?: AbortSignal): Promise<SessionInfo> {
   const form = new FormData()
   form.append('file', file)
-  const res = await fetch('/api/sessions', { method: 'POST', body: form, signal })
+  const res = await fetch(apiUrl('/api/sessions'), { method: 'POST', body: form, signal })
   if (!res.ok) throw new Error(await parseErrorMessage(res))
   return (await res.json()) as SessionInfo
 }
 
 export async function loadSamplePortrait(sampleId: string, signal?: AbortSignal): Promise<SessionInfo> {
-  const url = `/api/sessions/sample?name=${encodeURIComponent(sampleId)}`
+  const url = apiUrl(`/api/sessions/sample?name=${encodeURIComponent(sampleId)}`)
   const res = await fetch(url, { method: 'POST', signal })
   if (!res.ok) throw new Error(await parseErrorMessage(res))
   return (await res.json()) as SessionInfo
@@ -51,7 +60,11 @@ export async function uploadReferencePhoto(
 ): Promise<{ detected_parts: string[]; analyze_ms: number }> {
   const form = new FormData()
   form.append('file', file)
-  const res = await fetch(`/api/sessions/${encodeURIComponent(sessionId)}/reference`, { method: 'POST', body: form, signal })
+  const res = await fetch(apiUrl(`/api/sessions/${encodeURIComponent(sessionId)}/reference`), {
+    method: 'POST',
+    body: form,
+    signal,
+  })
   if (!res.ok) throw new Error(await parseErrorMessage(res))
   return (await res.json()) as { detected_parts: string[]; analyze_ms: number }
 }
@@ -61,14 +74,14 @@ export async function loadSampleReference(
   sampleId: string,
   signal?: AbortSignal,
 ): Promise<{ detected_parts: string[]; analyze_ms: number }> {
-  const url = `/api/sessions/${encodeURIComponent(sessionId)}/reference/sample?name=${encodeURIComponent(sampleId)}`
+  const url = apiUrl(`/api/sessions/${encodeURIComponent(sessionId)}/reference/sample?name=${encodeURIComponent(sampleId)}`)
   const res = await fetch(url, { method: 'POST', signal })
   if (!res.ok) throw new Error(await parseErrorMessage(res))
   return (await res.json()) as { detected_parts: string[]; analyze_ms: number }
 }
 
 export async function clearReferencePhoto(sessionId: string): Promise<void> {
-  const res = await fetch(`/api/sessions/${encodeURIComponent(sessionId)}/reference`, { method: 'DELETE' })
+  const res = await fetch(apiUrl(`/api/sessions/${encodeURIComponent(sessionId)}/reference`), { method: 'DELETE' })
   if (!res.ok) throw new Error(await parseErrorMessage(res))
 }
 
@@ -77,7 +90,7 @@ export async function renderPreviewImage(
   params: RenderParams,
   signal?: AbortSignal,
 ): Promise<{ blob: Blob; renderMs: number | null }> {
-  const res = await fetch(`/api/sessions/${encodeURIComponent(sessionId)}/render`, {
+  const res = await fetch(apiUrl(`/api/sessions/${encodeURIComponent(sessionId)}/render`), {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(params),
@@ -95,7 +108,7 @@ export async function exportFullResImage(
   params: RenderParams,
   exportFormat: 'png' | 'jpeg',
 ): Promise<Blob> {
-  const res = await fetch(`/api/sessions/${encodeURIComponent(sessionId)}/export`, {
+  const res = await fetch(apiUrl(`/api/sessions/${encodeURIComponent(sessionId)}/export`), {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ ...params, export_format: exportFormat }),
