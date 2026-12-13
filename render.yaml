@@ -10,8 +10,6 @@ services:
         value: "3"
       - key: FULL_MAX_SIDE
         value: "1600"
-      - key: BISENET_MODEL_URL
-        sync: false
       - key: ALLOWED_ORIGINS
         sync: false
       - key: ALLOWED_ORIGIN_REGEX

@@ -8,29 +8,14 @@ Because BiSeNet runs via **ONNX Runtime** (no PyTorch) with `uint8` compressed s
 
 ---
 
-## Step 1: Host `bisenet.onnx` (50 MB) for Free on GitHub Releases
+## Step 1: Deploy Backend on Render (Free, No Credit Card)
 
-Render clones your GitHub repo (`model_pth/bisenet.onnx` is gitignored so your repo stays light). Publish `bisenet.onnx` once as a free GitHub Release asset so Render downloads it automatically on startup:
-
-```powershell
-gh release create v1.0-models model_pth/bisenet.onnx --title "v1.0 Models" --notes "BiSeNet ONNX weights for Lumina Studio"
-```
-
-Your direct model URL will be:
-```
-https://github.com/zijian99/FYP_DigitalMakeup/releases/download/v1.0-models/bisenet.onnx
-```
-
----
-
-## Step 2: Deploy Backend on Render (Free, No Credit Card)
+`Dockerfile` automatically downloads `face_landmarker.task` and `bisenet.onnx` (from GitHub Release `v1.0-models`) at build time and verifies the engine starts cleanly inside the Linux container.
 
 1. Go to [https://dashboard.render.com/blueprint/new](https://dashboard.render.com/blueprint/new) (or **New → Web Service → Docker**) and connect `zijian99/FYP_DigitalMakeup`.
 2. Render automatically detects [render.yaml](./render.yaml) (Free Docker plan, `MAX_SESSIONS=3`, `FULL_MAX_SIDE=1600`, health check `/api/health`).
-3. Fill in the prompted environment variables:
-   - `BISENET_MODEL_URL` = `https://github.com/zijian99/FYP_DigitalMakeup/releases/download/v1.0-models/bisenet.onnx`
-   - `ALLOWED_ORIGINS` = *(leave blank for now; set after Step 3)*
-4. Click **Apply** and wait for the Docker build (~2–3 min). Verify your backend URL:
+3. Leave `ALLOWED_ORIGINS` blank for now (you will set it in Step 3 after Vercel gives you your frontend URL) and click **Apply**.
+4. Once status turns **Live**, verify your backend URL:
    ```
    https://<your-render-service>.onrender.com/api/health
    ```
@@ -38,7 +23,7 @@ https://github.com/zijian99/FYP_DigitalMakeup/releases/download/v1.0-models/bise
 
 ---
 
-## Step 3: Deploy Frontend on Vercel (Free)
+## Step 2: Deploy Frontend on Vercel (Free)
 
 1. Go to [https://vercel.com/new](https://vercel.com/new) and import `zijian99/FYP_DigitalMakeup`.
 2. Set **Root Directory** to `frontend`.
@@ -49,9 +34,9 @@ https://github.com/zijian99/FYP_DigitalMakeup/releases/download/v1.0-models/bise
 
 ---
 
-## Step 4: Connect CORS on Render
+## Step 3: Connect CORS on Render
 
-1. Open your Render service → **Environment** → edit `ALLOWED_ORIGINS`:
+1. Open your Render service → **Environment** → set:
    - `ALLOWED_ORIGINS` = `https://lumina-studio.vercel.app`
    - *(Optional, for Vercel preview URLs)* `ALLOWED_ORIGIN_REGEX` = `^https://lumina-studio-.*\.vercel\.app$`
 2. Save changes (Render restarts in ~15s). Open your Vercel site and test!

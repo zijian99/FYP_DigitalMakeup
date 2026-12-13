@@ -1,14 +1,22 @@
 FROM python:3.11-slim
 
-# OpenCV / MediaPipe 运行时基础共享库
+# OpenCV 与 MediaPipe 1.4 Linux 共享库（libmediapipe.so 静态链接 EGL/GLES2，即使 CPU 推理也必须存在）
 RUN apt-get update && apt-get install -y --no-install-recommends \
-    libglib2.0-0 \
-    libgl1 \
-    libgomp1 \
+    ca-certificates \
     curl \
+    libegl1 \
+    libgl1 \
+    libgles2 \
+    libglib2.0-0 \
+    libgomp1 \
+    libice6 \
+    libsm6 \
+    libx11-6 \
+    libxcb1 \
+    libxext6 \
     && rm -rf /var/lib/apt/lists/*
 
-# Hugging Face Spaces 要求非 root 用户 (uid=1000) 运行容器
+# 非 root 用户 (uid=1000) 运行容器
 RUN useradd -m -u 1000 user
 WORKDIR /app
 
@@ -18,20 +26,24 @@ RUN pip install --no-cache-dir -r /app/backend/requirements.deploy.txt
 COPY backend /app/backend
 COPY image_folder/anime_pic/3d_anime /app/image_folder/anime_pic/3d_anime
 
-# 下载官方 MediaPipe 478 点模型（3.7 MB）；bisenet.onnx 可随 Space 上传或通过 BISENET_MODEL_URL 拉取
+# 构建期预下载 MediaPipe 478 点模型与 BiSeNet ONNX 权重，消除冷启动网络下载与 404 风险
+ARG BISENET_MODEL_URL=https://github.com/zijian99/FYP_DigitalMakeup/releases/download/v1.0-models/bisenet.onnx
 RUN mkdir -p /app/model_pth && \
     curl -fsSL -o /app/model_pth/face_landmarker.task \
-    https://storage.googleapis.com/mediapipe-models/face_landmarker/face_landmarker/float16/1/face_landmarker.task
+      https://storage.googleapis.com/mediapipe-models/face_landmarker/face_landmarker/float16/1/face_landmarker.task && \
+    curl -fsSL -o /app/model_pth/bisenet.onnx "${BISENET_MODEL_URL}"
 
-# 若仓库中已放好 bisenet.onnx 则自动打入镜像（不强制失败以兼容 BISENET_MODEL_URL 模式）
-COPY model_pth /app/model_pth
 RUN chown -R user:user /app
 
 USER user
 ENV HOME=/home/user \
     PATH=/home/user/.local/bin:$PATH \
     PYTHONPATH=/app \
+    MPLCONFIGDIR=/tmp/matplotlib \
     PORT=10000
+
+# 构建期实测引擎完整加载，提前拦截缺失共享库或模型损坏问题
+RUN python -c "from pathlib import Path; from backend.engine.pipeline import PortraitEngine; e = PortraitEngine(Path('/app/model_pth')); print('Engine verified:', e.parser.runtime, e.parser.device)"
 
 EXPOSE 10000
 
