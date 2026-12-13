@@ -157,6 +157,8 @@ let renderSeq = 0
 let sessionSeq = 0
 let refSeq = 0
 let suppressWatch = false
+let renderInFlight = false
+let renderDirty = false
 const exportRevokeTimers: ReturnType<typeof setTimeout>[] = []
 
 const hasReference = computed(() => Boolean(referencePreviewUrl.value))
@@ -227,6 +229,8 @@ function cancelPendingRender() {
     activeAbort = null
   }
   renderSeq++
+  renderInFlight = false
+  renderDirty = false
   rendering.value = false
 }
 
@@ -526,15 +530,22 @@ async function triggerRenderNow() {
     clearTimeout(renderTimer)
     renderTimer = null
   }
+  // 已有渲染在途时不中止服务端计算，只置脏位等当前帧返回后合并补发一次，避免低配云端并发堆积 OOM
+  if (renderInFlight) {
+    renderDirty = true
+    return
+  }
+
+  const targetSessionId = session.value.session_id
   const currentSeq = ++renderSeq
-  if (activeAbort) activeAbort.abort()
   activeAbort = new AbortController()
+  renderInFlight = true
+  renderDirty = false
   rendering.value = true
 
   try {
-    const { blob, renderMs } = await renderPreviewImage(session.value.session_id, params, activeAbort.signal)
-    // 仅落地最新一次渲染结果，避免快速拖滑杆产生帧闪烁
-    if (currentSeq !== renderSeq) return
+    const { blob, renderMs } = await renderPreviewImage(targetSessionId, params, activeAbort.signal)
+    if (currentSeq !== renderSeq || session.value?.session_id !== targetSessionId) return
     const nextUrl = URL.createObjectURL(blob)
     const prevUrl = renderedUrl.value
     renderedUrl.value = nextUrl
@@ -543,21 +554,43 @@ async function triggerRenderNow() {
     errorBanner.value = ''
   } catch (err) {
     if (isAbortError(err)) return
-    if (currentSeq === renderSeq) setError(err)
+    if (currentSeq === renderSeq && session.value?.session_id === targetSessionId) {
+      const msg = err instanceof Error ? err.message : ''
+      // 免费云端休眠重启导致会话失效时，若是示例图则自动静默重建会话
+      if (msg.includes('Session not found') && activeSampleId.value) {
+        const sampleToRestore = activeSampleId.value
+        renderInFlight = false
+        renderDirty = false
+        rendering.value = false
+        await handleSelectSample(sampleToRestore)
+        return
+      }
+      setError(err)
+    }
   } finally {
     if (currentSeq === renderSeq) {
-      rendering.value = false
+      renderInFlight = false
+      if (renderDirty && session.value?.session_id === targetSessionId) {
+        renderDirty = false
+        void triggerRenderNow()
+      } else {
+        rendering.value = false
+      }
     }
   }
 }
 
 function scheduleRender() {
   if (!session.value) return
+  if (renderInFlight) {
+    renderDirty = true
+    return
+  }
   if (renderTimer) clearTimeout(renderTimer)
   renderTimer = setTimeout(() => {
     renderTimer = null
     void triggerRenderNow()
-  }, 110)
+  }, 180)
 }
 
 async function handleExport() {

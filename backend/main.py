@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import gc
 import io
 import os
+import threading
 import time
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -54,6 +56,8 @@ CURATED_SAMPLES = [
 
 engine: PortraitEngine | None = None
 store = SessionStore()
+# 限制并发重计算数（Render 免费版 0.1 vCPU / 512MB 下串行化可防止多滑杆并发撑爆内存）
+_COMPUTE_SEM = threading.Semaphore(max(1, int(os.environ.get("MAX_CONCURRENT_RENDERS", "1"))))
 
 
 @asynccontextmanager
@@ -169,7 +173,8 @@ def _create_session_from_bgr(bgr: np.ndarray) -> SessionCreateResponse:
     preview_bgr = resize_max_side(full_bgr, PREVIEW_MAX_SIDE)
 
     t0 = time.perf_counter()
-    preview_analysis = eng.analyze(preview_bgr)
+    with _COMPUTE_SEM:
+        preview_analysis = eng.analyze(preview_bgr)
     analyze_ms = round((time.perf_counter() - t0) * 1000.0, 1)
 
     session = store.create(full_bgr=full_bgr, preview_bgr=preview_bgr, preview_analysis=preview_analysis)
@@ -235,7 +240,8 @@ def _attach_reference_bgr(session_id: str, bgr: np.ndarray) -> ReferenceUploadRe
     ref_full = resize_max_side(bgr, FULL_MAX_SIDE)
     ref_preview = resize_max_side(ref_full, PREVIEW_MAX_SIDE)
     t0 = time.perf_counter()
-    ref_analysis = eng.analyze(ref_preview)
+    with _COMPUTE_SEM:
+        ref_analysis = eng.analyze(ref_preview)
     analyze_ms = round((time.perf_counter() - t0) * 1000.0, 1)
 
     bundle = ReferenceBundle(
@@ -291,13 +297,14 @@ def render_preview(session_id: str, params: RenderParams) -> Response:
     # 原子快照参考图引用，避免并发删除参考图导致半截状态
     ref = session.reference
     t0 = time.perf_counter()
-    rendered = eng.render(
-        bgr=session.preview_bgr,
-        analysis=session.preview_analysis,
-        params=params.model_dump(),
-        ref_bgr=ref.preview_bgr if ref is not None else None,
-        ref_analysis=ref.preview_analysis if ref is not None else None,
-    )
+    with _COMPUTE_SEM:
+        rendered = eng.render(
+            bgr=session.preview_bgr,
+            analysis=session.preview_analysis,
+            params=params.model_dump(),
+            ref_bgr=ref.preview_bgr if ref is not None else None,
+            ref_analysis=ref.preview_analysis if ref is not None else None,
+        )
     render_ms = round((time.perf_counter() - t0) * 1000.0, 1)
     data, mime = _encode_image(rendered, fmt="jpeg", quality=90)
     return Response(
@@ -320,36 +327,39 @@ def export_full_res(session_id: str, params: RenderParams) -> Response:
 
     # 低内存容器启用 FAST_EXPORT 时直接复用已精修的 768px 软蒙版上采样，避免重复推理冲破 512MB
     fast_export = os.environ.get("LOW_MEMORY_EXPORT", "0") == "1"
-    if session.full_bgr.shape[:2] == session.preview_bgr.shape[:2]:
-        full_analysis = session.preview_analysis
-    elif fast_export:
-        full_analysis = session.preview_analysis.scaled_to(session.full_bgr.shape[:2])
-    else:
-        full_analysis = eng.analyze(session.full_bgr)
-
-    ref = session.reference
-    ref_full_bgr = ref.full_bgr if ref is not None else None
-    if ref is None:
-        ref_full_analysis = None
-    elif ref.full_bgr.shape[:2] == ref.preview_bgr.shape[:2]:
-        ref_full_analysis = ref.preview_analysis
-    elif fast_export:
-        ref_full_analysis = ref.preview_analysis.scaled_to(ref.full_bgr.shape[:2])
-    else:
-        ref_full_analysis = eng.analyze(ref.full_bgr)
-
     t0 = time.perf_counter()
-    rendered = eng.render(
-        bgr=session.full_bgr,
-        analysis=full_analysis,
-        params=params.model_dump(),
-        ref_bgr=ref_full_bgr,
-        ref_analysis=ref_full_analysis,
-    )
+    with _COMPUTE_SEM:
+        if session.full_bgr.shape[:2] == session.preview_bgr.shape[:2]:
+            full_analysis = session.preview_analysis
+        elif fast_export:
+            full_analysis = session.preview_analysis.scaled_to(session.full_bgr.shape[:2])
+        else:
+            full_analysis = eng.analyze(session.full_bgr)
+
+        ref = session.reference
+        ref_full_bgr = ref.full_bgr if ref is not None else None
+        if ref is None:
+            ref_full_analysis = None
+        elif ref.full_bgr.shape[:2] == ref.preview_bgr.shape[:2]:
+            ref_full_analysis = ref.preview_analysis
+        elif fast_export:
+            ref_full_analysis = ref.preview_analysis.scaled_to(ref.full_bgr.shape[:2])
+        else:
+            ref_full_analysis = eng.analyze(ref.full_bgr)
+
+        rendered = eng.render(
+            bgr=session.full_bgr,
+            analysis=full_analysis,
+            params=params.model_dump(),
+            ref_bgr=ref_full_bgr,
+            ref_analysis=ref_full_analysis,
+        )
     render_ms = round((time.perf_counter() - t0) * 1000.0, 1)
     fmt = params.export_format
     ext = "png" if fmt == "png" else "jpg"
     data, mime = _encode_image(rendered, fmt=fmt, quality=95)
+    del rendered, full_analysis, ref_full_analysis
+    gc.collect()
     return Response(
         content=data,
         media_type=mime,

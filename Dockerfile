@@ -42,9 +42,11 @@ ENV HOME=/home/user \
     PYTHONPATH=/app \
     MPLCONFIGDIR=/tmp/matplotlib \
     MALLOC_ARENA_MAX=2 \
-    MAX_SESSIONS=2 \
+    MAX_SESSIONS=5 \
+    PREVIEW_MAX_SIDE=640 \
     FULL_MAX_SIDE=1280 \
     LOW_MEMORY_EXPORT=1 \
+    MAX_CONCURRENT_RENDERS=1 \
     PORT=10000
 
 # 构建期实测引擎完整加载，提前拦截缺失共享库或模型损坏问题
