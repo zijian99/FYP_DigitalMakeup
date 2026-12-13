@@ -16,7 +16,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import Response
 from PIL import Image, ImageOps, UnidentifiedImageError
 
-from backend.engine.pipeline import LOOK_PRESETS, PortraitEngine
+from backend.engine.pipeline import FaceAnalysis, LOOK_PRESETS, PortraitEngine
 from backend.schemas import ReferenceUploadResponse, RenderParams, SessionCreateResponse
 from backend.session_store import FULL_MAX_SIDE, PREVIEW_MAX_SIDE, ReferenceBundle, SessionStore, resize_max_side
 
@@ -109,7 +109,7 @@ def _encode_image(bgr: np.ndarray, fmt: str = "jpeg", quality: int = 92) -> Tupl
     return buf.tobytes(), mime
 
 
-def _build_mask_overlay(bgr: np.ndarray, masks: Dict[str, np.ndarray]) -> np.ndarray:
+def _build_mask_overlay(bgr: np.ndarray, analysis: FaceAnalysis) -> np.ndarray:
     """生成可视化分割叠层，方便用户核对 AI 识别到的五官与发丝区域。"""
     overlay = bgr.astype(np.float32).copy()
     palette = [
@@ -123,8 +123,10 @@ def _build_mask_overlay(bgr: np.ndarray, masks: Dict[str, np.ndarray]) -> np.nda
         ("teeth", (255, 245, 130), 0.55),
     ]
     for key, color_bgr, weight in palette:
-        m = masks.get(key)
-        if m is None or float(m.max()) < 0.05:
+        if key not in analysis.masks_u8:
+            continue
+        m = analysis.get_mask(key)
+        if float(m.max()) < 0.05:
             continue
         alpha = (m * weight)[..., None]
         tint = np.array(color_bgr, dtype=np.float32)[None, None, :]
@@ -219,7 +221,7 @@ def get_mask_overlay(session_id: str) -> Response:
     session = store.get(session_id)
     if session is None:
         raise HTTPException(status_code=404, detail="Session not found or expired")
-    vis = _build_mask_overlay(session.preview_bgr, session.preview_analysis.masks)
+    vis = _build_mask_overlay(session.preview_bgr, session.preview_analysis)
     data, mime = _encode_image(vis, fmt="jpeg", quality=90)
     return Response(content=data, media_type=mime, headers={"Cache-Control": "no-store"})
 
@@ -316,22 +318,20 @@ def export_full_res(session_id: str, params: RenderParams) -> Response:
     if session is None:
         raise HTTPException(status_code=404, detail="Session not found or expired")
 
-    # 懒加载全分辨率解析结果并加锁避免并发重复计算
-    with session.lock:
-        if session.full_analysis is None:
-            if session.full_bgr.shape[:2] == session.preview_bgr.shape[:2]:
-                session.full_analysis = session.preview_analysis
-            else:
-                session.full_analysis = eng.analyze(session.full_bgr)
-        full_analysis = session.full_analysis
-        ref = session.reference
-        if ref is not None and ref.full_analysis is None:
-            if ref.full_bgr.shape[:2] == ref.preview_bgr.shape[:2]:
-                ref.full_analysis = ref.preview_analysis
-            else:
-                ref.full_analysis = eng.analyze(ref.full_bgr)
-        ref_full_bgr = ref.full_bgr if ref is not None else None
-        ref_full_analysis = ref.full_analysis if ref is not None else None
+    # 全分辨率导出按需临时解析，导出后即释放高分辨率蒙版，适配 512MB 免费容器内存上限
+    if session.full_bgr.shape[:2] == session.preview_bgr.shape[:2]:
+        full_analysis = session.preview_analysis
+    else:
+        full_analysis = eng.analyze(session.full_bgr)
+
+    ref = session.reference
+    ref_full_bgr = ref.full_bgr if ref is not None else None
+    if ref is None:
+        ref_full_analysis = None
+    elif ref.full_bgr.shape[:2] == ref.preview_bgr.shape[:2]:
+        ref_full_analysis = ref.preview_analysis
+    else:
+        ref_full_analysis = eng.analyze(ref.full_bgr)
 
     t0 = time.perf_counter()
     rendered = eng.render(

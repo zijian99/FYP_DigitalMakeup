@@ -62,13 +62,21 @@ from backend.engine.studio import (
 
 @dataclass
 class FaceAnalysis:
-    """缓存单张人像的解析结果与原生分辨率软蒙版，滑杆调参无需重跑神经网络。"""
+    """缓存单张人像的 uint8 软蒙版以节省 75% 内存，按需即时解码为 [0,1] float32。"""
 
     image_shape: Tuple[int, int]
-    probs: np.ndarray
     landmarks: Optional[FaceLandmarksResult]
-    masks: Dict[str, np.ndarray] = field(default_factory=dict)
+    masks_u8: Dict[str, np.ndarray] = field(default_factory=dict)
     detected_parts: List[str] = field(default_factory=list)
+
+    def get_mask(self, key: str) -> np.ndarray:
+        raw = self.masks_u8.get(key)
+        if raw is None:
+            return np.zeros(self.image_shape, dtype=np.float32)
+        return raw.astype(np.float32) * (1.0 / 255.0)
+
+    def get_masks_dict(self, keys: List[str]) -> Dict[str, np.ndarray]:
+        return {k: self.get_mask(k) for k in keys if k in self.masks_u8}
 
 
 # 内置一键妆容/人像风格预设
@@ -209,8 +217,12 @@ class PortraitEngine:
             "subject": subject_mask,
         }
 
-        detected = [name for name in ("skin", "lips", "hair", "brows", "eyes", "iris", "teeth") if float(masks[name].max()) > 0.25]
-        return FaceAnalysis(image_shape=(h, w), probs=probs, landmarks=lm, masks=masks, detected_parts=detected)
+        masks_u8: Dict[str, np.ndarray] = {
+            name: np.clip(np.round(arr * 255.0), 0, 255).astype(np.uint8)
+            for name, arr in masks.items()
+        }
+        detected = [name for name in ("skin", "lips", "hair", "brows", "eyes", "iris", "teeth") if int(masks_u8[name].max()) > 64]
+        return FaceAnalysis(image_shape=(h, w), landmarks=lm, masks_u8=masks_u8, detected_parts=detected)
 
     def render(
         self,
@@ -222,7 +234,7 @@ class PortraitEngine:
     ) -> np.ndarray:
         """按物理层序执行非破坏性人像处理管线：瑕疵修复 → 皮肤/眼齿精修 → 彩妆/参考迁移 → 背景与调色。"""
         out = bgr.copy()
-        masks = analysis.masks
+        get_m = analysis.get_mask
 
         # 1. 祛痘/斑点修复（最先做，避免磨皮或腮红把瑕疵放大）
         blemishes = params.get("blemishes") or []
@@ -235,31 +247,32 @@ class PortraitEngine:
         if float(retouch.get("skin_smooth", 0.0)) > 0:
             out = apply_skin_smoothing(
                 out,
-                masks["skin"],
+                get_m("skin"),
                 intensity=float(retouch["skin_smooth"]),
                 preserve_texture=float(retouch.get("preserve_texture", 0.6)),
             )
         if float(retouch.get("undereye_brighten", 0.0)) > 0:
             out = apply_undereye_brighten(
                 out,
-                masks["undereye"],
-                masks["skin_raw"],
+                get_m("undereye"),
+                get_m("skin_raw"),
                 intensity=float(retouch["undereye_brighten"]),
             )
         if float(retouch.get("teeth_whiten", 0.0)) > 0:
-            out = apply_teeth_whitening(out, masks["teeth"], intensity=float(retouch["teeth_whiten"]))
+            out = apply_teeth_whitening(out, get_m("teeth"), intensity=float(retouch["teeth_whiten"]))
         if float(retouch.get("eye_brighten", 0.0)) > 0:
-            out = apply_eye_brighten(out, masks["eyes"], masks["iris"], intensity=float(retouch["eye_brighten"]))
+            out = apply_eye_brighten(out, get_m("eyes"), get_m("iris"), intensity=float(retouch["eye_brighten"]))
 
         # 3. 参考图妆容迁移（若用户上传了参考图并启用）
         ref_cfg = params.get("reference_transfer") or {}
         if ref_cfg.get("enabled") and ref_bgr is not None and ref_analysis is not None:
+            parts = list(ref_cfg.get("parts") or ["lips"])
             out = apply_reference_makeup_transfer(
                 dest_bgr=out,
-                dest_masks=masks,
+                dest_masks=analysis.get_masks_dict(parts),
                 ref_bgr=ref_bgr,
-                ref_masks=ref_analysis.masks,
-                parts=ref_cfg.get("parts") or ["lips"],
+                ref_masks=ref_analysis.get_masks_dict(parts),
+                parts=parts,
                 intensity=float(ref_cfg.get("intensity", 0.75)),
                 method=str(ref_cfg.get("method", "mkl")),
             )
@@ -267,29 +280,29 @@ class PortraitEngine:
         # 4. 手动彩妆图层
         blush = params.get("blush") or {}
         if blush.get("enabled") and float(blush.get("intensity", 0.0)) > 0:
-            out = apply_blush(out, masks["blush"], masks["skin"], str(blush["color"]), float(blush["intensity"]))
+            out = apply_blush(out, get_m("blush"), get_m("skin"), str(blush["color"]), float(blush["intensity"]))
 
         eyeshadow = params.get("eyeshadow") or {}
         if eyeshadow.get("enabled") and float(eyeshadow.get("intensity", 0.0)) > 0:
-            out = apply_eyeshadow(out, masks["eyeshadow"], str(eyeshadow["color"]), float(eyeshadow["intensity"]))
+            out = apply_eyeshadow(out, get_m("eyeshadow"), str(eyeshadow["color"]), float(eyeshadow["intensity"]))
 
         eyeliner = params.get("eyeliner") or {}
         if eyeliner.get("enabled") and float(eyeliner.get("intensity", 0.0)) > 0:
-            out = apply_eyeliner(out, masks["eyeliner"], str(eyeliner.get("color", "#1C1917")), float(eyeliner["intensity"]))
+            out = apply_eyeliner(out, get_m("eyeliner"), str(eyeliner.get("color", "#1C1917")), float(eyeliner["intensity"]))
 
         brows = params.get("brows") or {}
         if brows.get("enabled") and float(brows.get("intensity", 0.0)) > 0:
-            out = apply_brow_tint(out, masks["brows"], str(brows["color"]), float(brows["intensity"]))
+            out = apply_brow_tint(out, get_m("brows"), str(brows["color"]), float(brows["intensity"]))
 
         eye_color = params.get("eye_color") or {}
         if eye_color.get("enabled") and float(eye_color.get("intensity", 0.0)) > 0:
-            out = apply_eye_color(out, masks["iris"], str(eye_color["color"]), float(eye_color["intensity"]))
+            out = apply_eye_color(out, get_m("iris"), str(eye_color["color"]), float(eye_color["intensity"]))
 
         lipstick = params.get("lipstick") or {}
         if lipstick.get("enabled") and float(lipstick.get("intensity", 0.0)) > 0:
             out = apply_lipstick(
                 out,
-                masks["lips"],
+                get_m("lips"),
                 str(lipstick["color"]),
                 intensity=float(lipstick["intensity"]),
                 finish=lipstick.get("finish", "satin"),
@@ -299,7 +312,7 @@ class PortraitEngine:
         if hair.get("enabled") and float(hair.get("intensity", 0.0)) > 0:
             out = apply_hair_color(
                 out,
-                masks["hair"],
+                get_m("hair"),
                 str(hair["color"]),
                 intensity=float(hair["intensity"]),
                 style=hair.get("style", "solid"),
@@ -312,7 +325,7 @@ class PortraitEngine:
         if bg_mode != "none":
             out = apply_background_studio(
                 out,
-                masks["subject"],
+                get_m("subject"),
                 mode=bg_mode,
                 blur_strength=float(studio.get("bg_blur", 0.0)),
                 solid_hex=str(studio.get("bg_color", "#E8E2DA")),

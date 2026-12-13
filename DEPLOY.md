@@ -1,62 +1,63 @@
-# Free Deployment Guide (Vercel Frontend + Hugging Face Spaces Backend)
+# Free Deployment Guide ($0 / No Credit Card): Render + Vercel
 
-This project is pre-configured for **zero-cost cloud deployment**:
-- **Frontend (Vue 3 + Vite)** → **Vercel** (free global CDN)
-- **Backend (FastAPI + ONNX Runtime + MediaPipe + OpenCV)** → **Hugging Face Spaces (Docker SDK)** (free **2 vCPU / 16 GB RAM**, no PyTorch bloat thanks to `bisenet.onnx`)
+Deploy the full stack for **$0/month with no credit card**:
+- **Frontend (Vue 3 + Vite)** → **Vercel Free** (global CDN)
+- **Backend (FastAPI + ONNX Runtime + MediaPipe + OpenCV)** → **Render Free Docker Web Service** (512 MB RAM, 750 free hours/month, no credit card)
 
----
-
-## Step 1: Deploy Backend on Hugging Face Spaces (Free, 16 GB RAM)
-
-1. Go to [https://huggingface.co/new-space](https://huggingface.co/new-space):
-   - **Space name**: e.g. `lumina-studio-api`
-   - **SDK**: select **Docker** → **Blank**
-   - **Hardware**: **CPU basic · 2 vCPU · 16 GB** (Free)
-   - **Visibility**: Public (so your Vercel frontend can reach `/api/*` without HF auth headers)
-
-2. Push this repo to your Space (or upload the files via the HF web UI):
-   ```bash
-   git remote add hf https://huggingface.co/spaces/<YOUR_HF_USERNAME>/lumina-studio-api
-   git push hf main
-   ```
-
-3. Upload `model_pth/bisenet.onnx` (~51 MB) into the Space's `model_pth/` folder:
-   - **Option 1 (Web UI, easiest)**: Open your Space → **Files** → **Add file** → **Upload files**, upload your local `model_pth/bisenet.onnx` into `model_pth/bisenet.onnx`.
-   - **Option 2 (Env var)**: Host `bisenet.onnx` on any HTTPS link (e.g. a GitHub Release or HF Model repo) and set `BISENET_MODEL_URL=https://...` in Space **Settings → Variables and secrets**.
-   - *(Need to regenerate `bisenet.onnx` locally? Run `python -m backend.scripts.export_bisenet_onnx`.)*
-
-4. Once the Space status turns **Running**, verify your backend URL:
-   ```
-   https://<YOUR_HF_USERNAME>-lumina-studio-api.hf.space/api/health
-   ```
-   It should return:
-   ```json
-   {"status":"ok","device":"cpu","runtime":"onnx"}
-   ```
+Because BiSeNet runs via **ONNX Runtime** (no PyTorch) with `uint8` compressed soft masks and ephemeral full-resolution exports, the backend fits inside Render Free's 512 MB RAM ceiling.
 
 ---
 
-## Step 2: Deploy Frontend on Vercel (Free)
+## Step 1: Host `bisenet.onnx` (50 MB) for Free on GitHub Releases
+
+Render clones your GitHub repo (`model_pth/bisenet.onnx` is gitignored so your repo stays light). Publish `bisenet.onnx` once as a free GitHub Release asset so Render downloads it automatically on startup:
+
+```powershell
+gh release create v1.0-models model_pth/bisenet.onnx --title "v1.0 Models" --notes "BiSeNet ONNX weights for Lumina Studio"
+```
+
+Your direct model URL will be:
+```
+https://github.com/zijian99/FYP_DigitalMakeup/releases/download/v1.0-models/bisenet.onnx
+```
+
+---
+
+## Step 2: Deploy Backend on Render (Free, No Credit Card)
+
+1. Go to [https://dashboard.render.com/blueprint/new](https://dashboard.render.com/blueprint/new) (or **New → Web Service → Docker**) and connect `zijian99/FYP_DigitalMakeup`.
+2. Render automatically detects [render.yaml](./render.yaml) (Free Docker plan, `MAX_SESSIONS=3`, `FULL_MAX_SIDE=1600`, health check `/api/health`).
+3. Fill in the prompted environment variables:
+   - `BISENET_MODEL_URL` = `https://github.com/zijian99/FYP_DigitalMakeup/releases/download/v1.0-models/bisenet.onnx`
+   - `ALLOWED_ORIGINS` = *(leave blank for now; set after Step 3)*
+4. Click **Apply** and wait for the Docker build (~2–3 min). Verify your backend URL:
+   ```
+   https://<your-render-service>.onrender.com/api/health
+   ```
+   Expected response: `{"status":"ok","device":"cpu","runtime":"onnx"}`.
+
+---
+
+## Step 3: Deploy Frontend on Vercel (Free)
 
 1. Go to [https://vercel.com/new](https://vercel.com/new) and import `zijian99/FYP_DigitalMakeup`.
 2. Set **Root Directory** to `frontend`.
-3. Under **Environment Variables**, add:
+3. Add Environment Variable:
    - **Name**: `VITE_API_BASE_URL`
-   - **Value**: `https://<YOUR_HF_USERNAME>-lumina-studio-api.hf.space` *(no trailing slash)*
-4. Click **Deploy**. Copy your live Vercel URL (e.g. `https://lumina-studio.vercel.app`).
+   - **Value**: `https://<your-render-service>.onrender.com` *(no trailing slash)*
+4. Click **Deploy** and copy your Vercel URL (e.g. `https://lumina-studio.vercel.app`).
 
 ---
 
-## Step 3: Allow Your Vercel Domain in Backend CORS
+## Step 4: Connect CORS on Render
 
-1. Open your Hugging Face Space → **Settings → Variables and secrets → New variable**:
-   - **Name**: `ALLOWED_ORIGINS`
-   - **Value**: `https://lumina-studio.vercel.app` *(comma-separated if you have custom domains)*
-   - *(Optional, for Vercel preview PR URLs)*: add `ALLOWED_ORIGIN_REGEX` = `^https://lumina-studio-.*\.vercel\.app$`
-2. HF Space restarts automatically (~10s). Open your Vercel URL and you're live!
+1. Open your Render service → **Environment** → edit `ALLOWED_ORIGINS`:
+   - `ALLOWED_ORIGINS` = `https://lumina-studio.vercel.app`
+   - *(Optional, for Vercel preview URLs)* `ALLOWED_ORIGIN_REGEX` = `^https://lumina-studio-.*\.vercel\.app$`
+2. Save changes (Render restarts in ~15s). Open your Vercel site and test!
 
 ---
 
-## Notes on Free Tier Behavior
-- Hugging Face Free Spaces sleep after **48 hours** of zero traffic; the first request after sleep takes ~15–25s to wake, and subsequent previews run in ~150–350 ms.
-- Because `Dockerfile` uses `backend/requirements.deploy.txt` (`onnxruntime` + `opencv-python-headless`, no `torch`), container RAM stays around ~250–400 MB.
+## Free Tier Notes
+- **Render Free spin-down**: Services sleep after **15 minutes** of inactivity; the first request after sleep takes ~30–50s to wake, then previews run normally.
+- **Alternative (0-sleep 24/7 free)**: **Oracle Cloud Always Free ARM VM** (up to 4 OCPU / 24 GB RAM) can run the exact same `Dockerfile` with zero sleep if you have an Oracle Cloud account.
