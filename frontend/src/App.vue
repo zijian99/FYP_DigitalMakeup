@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import {
+  apiUrl,
   clearReferencePhoto,
   exportFullResImage,
   fetchPresets,
@@ -333,8 +334,8 @@ async function initSession(info: SessionInfo, sampleId: string | null = null) {
   activeSampleId.value = sampleId
 
   const sid = encodeURIComponent(info.session_id)
-  originalUrl.value = `/api/sessions/${sid}/original`
-  maskUrl.value = `/api/sessions/${sid}/masks`
+  originalUrl.value = apiUrl(`/api/sessions/${sid}/original`)
+  maskUrl.value = apiUrl(`/api/sessions/${sid}/masks`)
 
   queueMicrotask(() => {
     suppressWatch = false
@@ -450,7 +451,7 @@ async function handleSampleReference(sampleId: string) {
     const res = await loadSampleReference(targetSessionId, sampleId, refAbort.signal)
     if (currentSeq !== refSeq || session.value?.session_id !== targetSessionId) return
     revokeUrl(referencePreviewUrl.value)
-    referencePreviewUrl.value = `/api/samples/${encodeURIComponent(sampleId)}/thumb`
+    referencePreviewUrl.value = apiUrl(`/api/samples/${encodeURIComponent(sampleId)}/thumb`)
     referenceParts.value = res.detected_parts ?? []
     params.reference_transfer.enabled = true
   } catch (err) {
@@ -678,7 +679,7 @@ onBeforeUnmount(() => {
           :disabled="loadingSession"
           @click="handleSelectSample(s.id)"
         >
-          <img :src="`/api/samples/${encodeURIComponent(s.id)}/thumb`" :alt="s.label" />
+          <img :src="apiUrl(`/api/samples/${encodeURIComponent(s.id)}/thumb`)" :alt="s.label" />
           <span>{{ s.label }}</span>
         </button>
       </div>
@@ -755,7 +756,7 @@ onBeforeUnmount(() => {
                 :disabled="loadingSession"
                 @click="handleSelectSample(s.id)"
               >
-                <img :src="`/api/samples/${encodeURIComponent(s.id)}/thumb`" :alt="s.label" />
+                <img :src="apiUrl(`/api/samples/${encodeURIComponent(s.id)}/thumb`)" :alt="s.label" />
                 <div class="tile-scrim">
                   <span class="tile-role">{{ s.role === 'reference' ? 'Glam Ref' : 'Portrait' }}</span>
                   <div class="tile-label">{{ s.label }}</div>
@@ -1105,7 +1106,7 @@ onBeforeUnmount(() => {
                       :disabled="loadingReference"
                       @click="handleSampleReference(s.id)"
                     >
-                      <img :src="`/api/samples/${encodeURIComponent(s.id)}/thumb`" :alt="s.label" />
+                      <img :src="apiUrl(`/api/samples/${encodeURIComponent(s.id)}/thumb`)" :alt="s.label" />
                       <span>{{ s.label.split('·')[0].trim() }}</span>
                     </button>
                   </div>
